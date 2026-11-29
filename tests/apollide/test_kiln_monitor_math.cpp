@@ -32,6 +32,14 @@ int main() {
   expect(exclusive_topology("U", "") == topo_t {{"U"}}, "no Kiln monitor: only the stream display");
   expect(exclusive_topology("U", "K") == (topo_t {{"U"}, {"K"}}), "Kiln monitor stays as its own extended group");
   expect(exclusive_topology("K", "K") == topo_t {{"K"}}, "streaming the Kiln monitor itself: one group");
+  expect(exclusive_topology("{ab}", "{AB}") == topo_t {{"{ab}"}}, "same monitor in another letter case: one group");
+
+  // 2026-11-29: EnsureOnlyDisplay turns every other display off, so the Kiln monitor must not ride on it
+  expect(keeps_beside("U", "K"), "a live Kiln monitor beside the stream is kept");
+  expect(!keeps_beside("U", ""), "no Kiln monitor: nothing to keep");
+  expect(!keeps_beside("", "K"), "no stream display: nothing to keep beside");
+  expect(!keeps_beside("K", "K"), "streaming the Kiln monitor itself: nothing beside it");
+  expect(!keeps_beside("{ab}", "{AB}"), "same monitor in another letter case");
 
   if (failures) {
     std::printf("%d failure(s)\n", failures);
