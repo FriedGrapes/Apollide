@@ -741,7 +741,19 @@ namespace display_helper_integration::helpers {
 
     if (!topology_overridden && layout_flags.arrangement == display_helper_integration::VirtualDisplayArrangement::Exclusive && topology.topology.empty() && !default_device_id.empty()) {
       // Apollide: a live Kiln work monitor stays as its own extended group (kiln_monitor_math.h)
-      topology.topology = apollide::kiln_monitor::exclusive_topology(default_device_id, nvhttp::kiln_monitor_device_id());
+      const auto kiln_device = nvhttp::kiln_monitor_device_id();
+      topology.topology = apollide::kiln_monitor::exclusive_topology(default_device_id, kiln_device);
+      // EnsureOnlyDisplay would still compute {{stream}} alone and switch the Kiln monitor off for a
+      // moment (its windows drop to the taskbar). Ask for primary-only over the staged layout instead.
+      using prep_e = display_device::SingleDisplayConfiguration::DevicePreparation;
+      if (apollide::kiln_monitor::keeps_beside(default_device_id, kiln_device)) {
+        if (auto request = builder.build(); request.configuration && request.configuration->m_device_prep == prep_e::EnsureOnlyDisplay) {
+          request.configuration->m_device_prep = prep_e::EnsurePrimary;
+          builder.set_configuration(*request.configuration);
+          topology.refresh_settings_baseline = true;
+          BOOST_LOG(info) << "Apollide: Kiln work monitor stays on beside the stream display (primary-only apply over the staged layout).";
+        }
+      }
     }
 
     if (layout_flags.arrangement == display_helper_integration::VirtualDisplayArrangement::Exclusive) {
