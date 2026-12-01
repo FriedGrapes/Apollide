@@ -4,7 +4,9 @@
  */
 // standard includes
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cwchar>
@@ -39,6 +41,7 @@ typedef enum _D3DKMT_GPU_PREFERENCE_QUERY_STATE : DWORD {
 #include "src/platform/windows/ipc/display_settings_client.h"
 #include "game_activity.h"
 #include "misc.h"
+#include "src/apollide/capture_recovery_math.h"
 #include "src/config.h"
 #include "src/display_device.h"
 #include "src/logging.h"
@@ -684,7 +687,7 @@ namespace platf::dxgi {
    * @param output The DXGI output to capture.
    * @param enumeration_only Specifies whether this test is occurring for display enumeration.
    */
-  bool test_dxgi_duplication(adapter_t &adapter, output_t &output, bool enumeration_only) {
+  bool test_dxgi_duplication(adapter_t &adapter, output_t &output, bool enumeration_only, HRESULT *last_status_out = nullptr) {
     D3D_FEATURE_LEVEL featureLevels[] {
       D3D_FEATURE_LEVEL_11_1,
       D3D_FEATURE_LEVEL_11_0,
@@ -732,13 +735,17 @@ namespace platf::dxgi {
       }
 
       status = output1->DuplicateOutput((IUnknown *) device.get(), &dup);
+      if (last_status_out) {
+        *last_status_out = status;
+      }
       if (SUCCEEDED(status)) {
         return true;
       }
 
       // If we're not resyncing the thread desktop and we don't have permission to
-      // capture the current desktop, just bail immediately. Retrying won't help.
-      if (enumeration_only && status == E_ACCESSDENIED) {
+      // capture the current desktop or the session is disconnected, bail immediately.
+      // The enumerator handles throttled display-wake + desktop resync outside the per-output loop.
+      if (enumeration_only && (status == E_ACCESSDENIED || status == DXGI_ERROR_SESSION_DISCONNECTED)) {
         break;
       } else {
         std::this_thread::sleep_for(200ms);
@@ -1470,103 +1477,135 @@ namespace platf {
       // even if the current desktop changes during our enumeration process.
       // It is critical that we either fully succeed in enumeration or fully fail,
       // otherwise it can lead to the capture code switching monitors unexpectedly.
-      syncThreadDesktop();
+      static std::atomic<std::int64_t> last_display_wake_ms {-1};
 
-      dxgi::factory1_t factory;
-      status = CreateDXGIFactory1(IID_IDXGIFactory1, (void **) &factory);
-      if (FAILED(status)) {
-        BOOST_LOG(error) << "Failed to create DXGIFactory1 [0x"sv << util::hex(status).to_string_view() << ']';
-        return {};
-      }
+      for (int pass = 0; pass < 2; ++pass) {
+        outputs.clear();
+        bool had_attached_output = false;
+        bool saw_session_disconnected = false;
 
-      dxgi::adapter_t::pointer adapter_p;
-      for (int x = 0;; ++x) {
-        adapter_p = nullptr;
-        const auto adapter_status = factory->EnumAdapters1(x, &adapter_p);
-        if (adapter_status == DXGI_ERROR_NOT_FOUND) {
-          break;
-        }
-        if (FAILED(adapter_status) || !adapter_p) {
-          BOOST_LOG(error) << "Failed to enumerate DXGI adapter " << x
-                           << " [0x" << util::hex(adapter_status).to_string_view() << ']';
-          return {};
-        }
-        dxgi::adapter_t adapter {adapter_p};
-        DXGI_ADAPTER_DESC1 adapter_desc {};
-        const auto adapter_desc_status = adapter->GetDesc1(&adapter_desc);
-        if (FAILED(adapter_desc_status)) {
-          BOOST_LOG(error) << "Failed to describe DXGI adapter " << x
-                           << " [0x" << util::hex(adapter_desc_status).to_string_view() << ']';
+        syncThreadDesktop();
+
+        dxgi::factory1_t factory;
+        status = CreateDXGIFactory1(IID_IDXGIFactory1, (void **) &factory);
+        if (FAILED(status)) {
+          BOOST_LOG(error) << "Failed to create DXGIFactory1 [0x"sv << util::hex(status).to_string_view() << ']';
           return {};
         }
 
-        const adapter_id_t adapter_id {
-          .high_part = adapter_desc.AdapterLuid.HighPart,
-          .low_part = adapter_desc.AdapterLuid.LowPart,
-        };
-        if (required_adapter && adapter_id != *required_adapter) {
-          continue;
-        }
-
-        if (log_details) {
-          BOOST_LOG(debug)
-            << std::endl
-            << "====== ADAPTER ====="sv << std::endl
-            << "Device Name      : "sv << utf_utils::to_utf8(adapter_desc.Description) << std::endl
-            << "Device Vendor ID : 0x"sv << util::hex(adapter_desc.VendorId).to_string_view() << std::endl
-            << "Device Device ID : 0x"sv << util::hex(adapter_desc.DeviceId).to_string_view() << std::endl
-            << "Device Video Mem : "sv << adapter_desc.DedicatedVideoMemory / 1048576 << " MiB"sv << std::endl
-            << "Device Sys Mem   : "sv << adapter_desc.DedicatedSystemMemory / 1048576 << " MiB"sv << std::endl
-            << "Share Sys Mem    : "sv << adapter_desc.SharedSystemMemory / 1048576 << " MiB"sv << std::endl
-            << std::endl
-            << "    ====== OUTPUT ======"sv << std::endl;
-        }
-
-        dxgi::output_t::pointer output_p;
-        for (int y = 0;; ++y) {
-          output_p = nullptr;
-          const auto output_status = adapter->EnumOutputs(y, &output_p);
-          if (output_status == DXGI_ERROR_NOT_FOUND) {
+        dxgi::adapter_t::pointer adapter_p;
+        for (int x = 0;; ++x) {
+          adapter_p = nullptr;
+          const auto adapter_status = factory->EnumAdapters1(x, &adapter_p);
+          if (adapter_status == DXGI_ERROR_NOT_FOUND) {
             break;
           }
-          if (FAILED(output_status) || !output_p) {
-            BOOST_LOG(error) << "Failed to enumerate DXGI output " << y
-                             << " [0x" << util::hex(output_status).to_string_view() << ']';
+          if (FAILED(adapter_status) || !adapter_p) {
+            BOOST_LOG(error) << "Failed to enumerate DXGI adapter " << x
+                             << " [0x" << util::hex(adapter_status).to_string_view() << ']';
             return {};
           }
-          dxgi::output_t output {output_p};
-
-          DXGI_OUTPUT_DESC desc {};
-          const auto output_desc_status = output->GetDesc(&desc);
-          if (FAILED(output_desc_status)) {
-            BOOST_LOG(error) << "Failed to describe DXGI output " << y
-                             << " [0x" << util::hex(output_desc_status).to_string_view() << ']';
+          dxgi::adapter_t adapter {adapter_p};
+          DXGI_ADAPTER_DESC1 adapter_desc {};
+          const auto adapter_desc_status = adapter->GetDesc1(&adapter_desc);
+          if (FAILED(adapter_desc_status)) {
+            BOOST_LOG(error) << "Failed to describe DXGI adapter " << x
+                             << " [0x" << util::hex(adapter_desc_status).to_string_view() << ']';
             return {};
           }
 
-          auto device_name = utf_utils::to_utf8(desc.DeviceName);
+          const adapter_id_t adapter_id {
+            .high_part = adapter_desc.AdapterLuid.HighPart,
+            .low_part = adapter_desc.AdapterLuid.LowPart,
+          };
+          if (required_adapter && adapter_id != *required_adapter) {
+            continue;
+          }
 
-          if (log_details) {
-            const auto width = desc.DesktopCoordinates.right - desc.DesktopCoordinates.left;
-            const auto height = desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top;
+          if (log_details && pass == 0) {
             BOOST_LOG(debug)
-              << "    Output Name       : "sv << device_name << std::endl
-              << "    AttachedToDesktop : "sv << (desc.AttachedToDesktop ? "yes"sv : "no"sv) << std::endl
-              << "    Resolution        : "sv << width << 'x' << height << std::endl
-              << std::endl;
+              << std::endl
+              << "====== ADAPTER ====="sv << std::endl
+              << "Device Name      : "sv << utf_utils::to_utf8(adapter_desc.Description) << std::endl
+              << "Device Vendor ID : 0x"sv << util::hex(adapter_desc.VendorId).to_string_view() << std::endl
+              << "Device Device ID : 0x"sv << util::hex(adapter_desc.DeviceId).to_string_view() << std::endl
+              << "Device Video Mem : "sv << adapter_desc.DedicatedVideoMemory / 1048576 << " MiB"sv << std::endl
+              << "Device Sys Mem   : "sv << adapter_desc.DedicatedSystemMemory / 1048576 << " MiB"sv << std::endl
+              << "Share Sys Mem    : "sv << adapter_desc.SharedSystemMemory / 1048576 << " MiB"sv << std::endl
+              << std::endl
+              << "    ====== OUTPUT ======"sv << std::endl;
           }
 
-          // Don't include the display in the list if we can't actually capture it.
-          if (desc.AttachedToDesktop && dxgi::test_dxgi_duplication(adapter, output, true)) {
-            outputs.emplace_back(dxgi::capture_output_identity_t {
-              .output_name = std::move(device_name),
-              .adapter_id = adapter_id,
-            });
-            if (stop_after_first) {
-              return outputs;
+          dxgi::output_t::pointer output_p;
+          for (int y = 0;; ++y) {
+            output_p = nullptr;
+            const auto output_status = adapter->EnumOutputs(y, &output_p);
+            if (output_status == DXGI_ERROR_NOT_FOUND) {
+              break;
+            }
+            if (FAILED(output_status) || !output_p) {
+              BOOST_LOG(error) << "Failed to enumerate DXGI output " << y
+                               << " [0x" << util::hex(output_status).to_string_view() << ']';
+              return {};
+            }
+            dxgi::output_t output {output_p};
+
+            DXGI_OUTPUT_DESC desc {};
+            const auto output_desc_status = output->GetDesc(&desc);
+            if (FAILED(output_desc_status)) {
+              BOOST_LOG(error) << "Failed to describe DXGI output " << y
+                               << " [0x" << util::hex(output_desc_status).to_string_view() << ']';
+              return {};
+            }
+
+            auto device_name = utf_utils::to_utf8(desc.DeviceName);
+
+            if (log_details && pass == 0) {
+              const auto width = desc.DesktopCoordinates.right - desc.DesktopCoordinates.left;
+              const auto height = desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top;
+              BOOST_LOG(debug)
+                << "    Output Name       : "sv << device_name << std::endl
+                << "    AttachedToDesktop : "sv << (desc.AttachedToDesktop ? "yes"sv : "no"sv) << std::endl
+                << "    Resolution        : "sv << width << 'x' << height << std::endl
+                << std::endl;
+            }
+
+            // Don't include the display in the list if we can't actually capture it.
+            if (desc.AttachedToDesktop) {
+              had_attached_output = true;
+              HRESULT dup_status = S_OK;
+              if (dxgi::test_dxgi_duplication(adapter, output, true, &dup_status)) {
+                outputs.emplace_back(dxgi::capture_output_identity_t {
+                  .output_name = std::move(device_name),
+                  .adapter_id = adapter_id,
+                });
+                if (stop_after_first) {
+                  return outputs;
+                }
+              } else if (dup_status == DXGI_ERROR_SESSION_DISCONNECTED) {
+                saw_session_disconnected = true;
+              }
             }
           }
         }
+
+        if (!outputs.empty() || pass > 0) {
+          break;
+        }
+
+        const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now().time_since_epoch()
+        ).count();
+        const auto prev_ms = last_display_wake_ms.load(std::memory_order_relaxed);
+        const auto elapsed_ms = prev_ms < 0 ? -1 : (now_ms - prev_ms);
+        if (!apollide::capture_recovery::should_attempt_display_wake(had_attached_output, saw_session_disconnected, elapsed_ms)) {
+          break;
+        }
+        last_display_wake_ms.store(now_ms, std::memory_order_relaxed);
+        BOOST_LOG(warning) << "Apollide capture: DXGI_ERROR_SESSION_DISCONNECTED on attached display(s); waking display and resyncing desktop.";
+        SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+        SendMessageTimeoutW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, -1, SMTO_ABORTIFHUNG, 200, nullptr);
+        std::this_thread::sleep_for(300ms);
       }
 
       return outputs;

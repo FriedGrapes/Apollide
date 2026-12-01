@@ -87,6 +87,7 @@
   #include "platform/windows/display_target_borrow.h"
   #include "platform/windows/display_helper_request_policy.h"
   #include "platform/windows/display_helper_request_helpers.h"
+  #include "src/apollide/capture_recovery_math.h"
   #include "src/apollide/kiln_monitor_math.h"
   #include "platform/windows/misc.h"
   #include "platform/windows/virtual_display.h"
@@ -8183,7 +8184,20 @@ launch_session->exact_target_hold.reset();
     std::lock_guard lock {kiln_monitor_mutex};
     if (!kiln_monitor_owned) return {};
     const auto device = VDISPLAY::resolveActiveVirtualDisplayDeviceIdForStableId(apollide::kiln_monitor::owner_id, {}, {}, false);
-    return device ? *device : std::string {};
+    if (!device) return {};
+    // Only keep a Kiln monitor beside the stream when it is actually active on the Windows desktop.
+    // An inactive/failed stub (ready=false from a lock-screen failure) would otherwise downgrade
+    // EnsureOnlyDisplay to EnsurePrimary over an unvalidated layout.
+    if (const auto devices = display_helper_integration::enumerate_devices(display_device::DeviceEnumerationDetail::Minimal)) {
+      for (const auto &d : *devices) {
+        if (!remote_device_id_equals(d.m_device_id, *device)) continue;
+        if (apollide::capture_recovery::kiln_monitor_is_live(kiln_monitor_owned, static_cast<bool>(d.m_info), !d.m_display_name.empty())) {
+          return *device;
+        }
+        return {};
+      }
+    }
+    return {};
   }
 #else
   nlohmann::json kiln_monitor_create(int, int, int, std::string &error) {
