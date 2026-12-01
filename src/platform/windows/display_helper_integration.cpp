@@ -38,6 +38,7 @@
 
   // sunshine
   #include "display_helper_integration.h"
+  #include "src/apollide/capture_recovery_math.h"
   #include "src/platform/windows/display_helper_reactivation.h"
   #include "src/globals.h"
   #include "src/logging.h"
@@ -3021,7 +3022,9 @@ namespace display_helper_integration {
       }
     }
 
-    if (cancelled() || (platf::is_running_as_system() && !user_session_ready())) {
+    if (cancelled() ||
+        (platf::is_running_as_system() && !user_session_ready()) ||
+        apollide::capture_recovery::should_hold_deferred_apply(platf::is_lock_screen_active())) {
       return false;
     }
 
