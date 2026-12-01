@@ -56,6 +56,7 @@ extern "C" {
 #include "video_encoder_probe_policy.h"
 #include "video_policy.h"
 #include "webrtc_stream.h"
+#include "src/apollide/capture_recovery_math.h"
 #include "src/apollide/webrtc_fps_step_math.h"
 
 #if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
@@ -156,6 +157,26 @@ namespace video {
       if (consecutive_failures < std::numeric_limits<std::size_t>::max()) {
         ++consecutive_failures;
       }
+    }
+
+    bool capture_init_stalled(
+      const std::chrono::steady_clock::time_point started_at,
+      const std::size_t consecutive_failures,
+      const char *phase
+    ) {
+      const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started_at
+      ).count();
+      if (!apollide::capture_recovery::is_unrecoverable_capture_stall(elapsed_ms, consecutive_failures)) {
+        return false;
+      }
+      BOOST_LOG(error) << "Apollide capture (" << phase << "): giving up after " << elapsed_ms
+                       << "ms with no capturable display (failures=" << consecutive_failures
+#ifdef _WIN32
+                       << ", lock_screen=" << (platf::is_lock_screen_active() ? "true" : "false")
+#endif
+                       << "); ending capture to avoid an infinite black screen.";
+      return true;
     }
 
 #ifdef _WIN32
@@ -3143,6 +3164,7 @@ namespace video {
       return pacing;
     };
 
+    const auto init_retry_started_at = std::chrono::steady_clock::now();
     while (capture_ctx_queue->running()) {
       const auto demand = await_capture_config(capture_ctxs, *capture_ctx_queue, capture_pacing_for_display());
       if (!demand) {
@@ -3169,6 +3191,9 @@ namespace video {
           video::policy::capture_selection_e::exact_output
       );
       if (!ensure_virtual_display_ready(display_names, display_p, allow_process_display_preference)) {
+        if (capture_init_stalled(init_retry_started_at, display_retry_failures, "start")) {
+          return;
+        }
         wait_before_display_retry(display_retry_failures);
         continue;
       }
@@ -3197,6 +3222,9 @@ namespace video {
         break;
       }
 
+      if (capture_init_stalled(init_retry_started_at, display_retry_failures, "start")) {
+        return;
+      }
       wait_before_display_retry(display_retry_failures);
     }
 
@@ -3548,6 +3576,7 @@ namespace video {
               }
             }
             std::size_t display_retry_failures = 0;
+            const auto reinit_retry_started_at = std::chrono::steady_clock::now();
             while (capture_ctx_queue->running()) {
               const auto demand = await_capture_config(capture_ctxs, *capture_ctx_queue, capture_pacing_for_display());
               if (!demand) {
@@ -3571,6 +3600,9 @@ namespace video {
                   video::policy::capture_selection_e::exact_output
               );
               if (!ensure_virtual_display_ready(display_names, display_p, allow_process_display_preference)) {
+                if (capture_init_stalled(reinit_retry_started_at, display_retry_failures, "reinit")) {
+                  return;
+                }
                 wait_before_display_retry(display_retry_failures);
                 continue;
               }
@@ -3598,6 +3630,9 @@ namespace video {
                   proc::proc.display_name = display_names[display_p];
                 }
                 break;
+              }
+              if (capture_init_stalled(reinit_retry_started_at, display_retry_failures, "reinit")) {
+                return;
               }
               wait_before_display_retry(display_retry_failures);
             }
@@ -6039,6 +6074,7 @@ namespace video {
         video::policy::capture_selection_e::exact_output;
 
     std::size_t display_retry_failures = 0;
+    const auto sync_retry_started_at = std::chrono::steady_clock::now();
     while (encode_session_ctx_queue.running()) {
       // Admit queued peers before checking shutdown. A peer can disconnect
       // while the first session is still waiting for its capture display.
@@ -6069,6 +6105,9 @@ namespace video {
           video::policy::capture_selection_e::exact_output
       );
       if (!ensure_virtual_display_ready(display_names, display_p, allow_process_display_preference)) {
+        if (capture_init_stalled(sync_retry_started_at, display_retry_failures, "sync-start")) {
+          return encode_e::error;
+        }
         wait_before_display_retry(display_retry_failures);
         continue;
       }
@@ -6093,6 +6132,9 @@ namespace video {
       reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], synced_session_ctxs.front()->config);
       if (disp) {
         break;
+      }
+      if (capture_init_stalled(sync_retry_started_at, display_retry_failures, "sync-start")) {
+        return encode_e::error;
       }
       wait_before_display_retry(display_retry_failures);
     }
