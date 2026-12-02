@@ -42,6 +42,8 @@ typedef enum _D3DKMT_GPU_PREFERENCE_QUERY_STATE : DWORD {
 #include "game_activity.h"
 #include "misc.h"
 #include "src/apollide/capture_recovery_math.h"
+#include "src/apollide/display_heal.h"
+#include "src/apollide/display_heal_math.h"
 #include "src/config.h"
 #include "src/display_device.h"
 #include "src/logging.h"
@@ -1582,7 +1584,9 @@ namespace platf {
                 if (stop_after_first) {
                   return outputs;
                 }
-              } else if (dup_status == DXGI_ERROR_SESSION_DISCONNECTED) {
+              } else if (apollide::display_heal::is_desktop_gone_status(static_cast<std::uint32_t>(dup_status))) {
+                // Apollide: H1 returned DXGI_ERROR_MODE_CHANGE_IN_PROGRESS (0x887A0025), not
+                // SESSION_DISCONNECTED (0x887A0028) — 0.3.14 never reacted to it.
                 saw_session_disconnected = true;
               }
             }
@@ -1591,6 +1595,12 @@ namespace platf {
 
         if (!outputs.empty() || pass > 0) {
           break;
+        }
+
+        // Apollide: no capturable output may mean Windows has no active display path at all
+        // (failed virtual display / APPLY). Re-light it, then enumerate once more.
+        if (apollide::display_heal::heal_if_desktop_dark("capture")) {
+          continue;
         }
 
         const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1602,7 +1612,7 @@ namespace platf {
           break;
         }
         last_display_wake_ms.store(now_ms, std::memory_order_relaxed);
-        BOOST_LOG(warning) << "Apollide capture: DXGI_ERROR_SESSION_DISCONNECTED on attached display(s); waking display and resyncing desktop.";
+        BOOST_LOG(warning) << "Apollide capture: DXGI says the desktop is gone (mode change / session disconnected) on attached display(s); waking display and resyncing desktop.";
         SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
         SendMessageTimeoutW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, -1, SMTO_ABORTIFHUNG, 200, nullptr);
         std::this_thread::sleep_for(300ms);
