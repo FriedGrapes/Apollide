@@ -87,6 +87,7 @@
   #include "platform/windows/display_target_borrow.h"
   #include "platform/windows/display_helper_request_policy.h"
   #include "platform/windows/display_helper_request_helpers.h"
+  #include "src/apollide/display_heal.h"
   #include "src/apollide/capture_recovery_math.h"
   #include "src/apollide/kiln_monitor_math.h"
   #include "platform/windows/misc.h"
@@ -5613,6 +5614,8 @@ launch_session->exact_target_hold.reset();
           launch_session->display_config_preapplied = applied;
           if (!applied) {
             BOOST_LOG(warning) << "Display helper: display setup did not complete; continuing stream startup with the existing display.";
+            // Apollide: a failed APPLY can leave Windows with no active path at all (H1 2026-12-02).
+            (void) apollide::display_heal::heal_if_desktop_dark("apply_failed");
           }
         }
 
@@ -6478,6 +6481,7 @@ launch_session->exact_target_hold.reset();
             display_startup_deadline);
           if (!applied) {
             BOOST_LOG(warning) << "Display helper: display setup did not complete; continuing stream resume with the existing display.";
+            (void) apollide::display_heal::heal_if_desktop_dark("resume_apply_failed");
           }
         }
 
