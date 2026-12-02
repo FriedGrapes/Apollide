@@ -57,6 +57,7 @@ extern "C" {
 #include "video_policy.h"
 #include "webrtc_stream.h"
 #include "src/apollide/capture_recovery_math.h"
+#include "src/apollide/display_heal_math.h"
 #include "src/apollide/webrtc_fps_step_math.h"
 
 #if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
@@ -320,6 +321,20 @@ namespace video {
 #ifdef _WIN32
       static thread_local std::chrono::steady_clock::time_point wait_start {};
       static thread_local std::string pending_virtual_name;
+      // Apollide: how long the stream's own virtual display has been missing in a row. Unlike
+      // wait_start (reset every 3 s) this keeps counting until the display shows up; a gap of
+      // more than 5 s between calls means a new capture attempt, so it starts over.
+      static thread_local std::chrono::steady_clock::time_point apollide_missing_since {};
+      static thread_local std::chrono::steady_clock::time_point apollide_last_call {};
+      static thread_local bool apollide_fallback_logged = false;
+      {
+        const auto call_now = std::chrono::steady_clock::now();
+        if (apollide_last_call == std::chrono::steady_clock::time_point {} || call_now - apollide_last_call > std::chrono::seconds(5)) {
+          apollide_missing_since = {};
+          apollide_fallback_logged = false;
+        }
+        apollide_last_call = call_now;
+      }
 
       if (display_names.empty()) {
         display_index = 0;
@@ -333,12 +348,14 @@ namespace video {
       if (!allow_process_display_preference) {
         wait_start = {};
         pending_virtual_name.clear();
+        apollide_missing_since = {};
         return true;
       }
 
       if (!should_prefer_virtual_display()) {
         wait_start = {};
         pending_virtual_name.clear();
+        apollide_missing_since = {};
         return true;
       }
 
@@ -348,6 +365,8 @@ namespace video {
             display_index = i;
             wait_start = {};
             pending_virtual_name.clear();
+            apollide_missing_since = {};
+            apollide_fallback_logged = false;
             return true;
           }
         }
@@ -357,6 +376,24 @@ namespace video {
       }
 
       const auto now = std::chrono::steady_clock::now();
+      if (apollide_missing_since == std::chrono::steady_clock::time_point {}) {
+        apollide_missing_since = now;
+      }
+      // Apollide (H1 2026-12-02 20:58): the virtual display was accepted by Windows but never lit
+      // (error 1237), so the stream waited for it forever and the client saw no video while the
+      // real desktop was live. After a while, show the live desktop instead of a black stream.
+      const auto missing_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - apollide_missing_since).count();
+      if (apollide::display_heal::should_fall_back_to_desktop(false, display_names.size(), missing_ms)) {
+        if (!apollide_fallback_logged) {
+          BOOST_LOG(warning) << "Apollide capture: virtual display '"
+                             << (pending_virtual_name.empty() ? std::string("(unresolved)") : pending_virtual_name)
+                             << "' did not become ready in " << missing_ms << " ms; streaming the live desktop ["
+                             << display_names[display_index] << "] instead of a black screen.";
+          apollide_fallback_logged = true;
+        }
+        wait_start = {};
+        return true;
+      }
       if (wait_start == std::chrono::steady_clock::time_point {}) {
         wait_start = now;
         std::ostringstream available;
