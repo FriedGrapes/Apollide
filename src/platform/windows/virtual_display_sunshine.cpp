@@ -29,6 +29,7 @@
 #include "src/process.h"
 #include "src/state_storage.h"
 #include "src/uuid.h"
+#include "src/apollide/display_heal.h"
 
 #include <algorithm>
 #include <array>
@@ -2894,6 +2895,9 @@ namespace VDISPLAY_SUNSHINE {
       BOOST_LOG(error) << "Unable to activate exact Sunshine virtual display target " << output.TargetId
                        << " on adapter " << output.AdapterLuid.HighPart << ':' << output.AdapterLuid.LowPart
                        << " (error=" << result << ").";
+      // Apollide: an activation Windows accepted but never lit (1237) can leave the desktop with
+      // no active path at all — H1 2026-12-01/02 then failed every capture until a reboot.
+      (void) apollide::display_heal::heal_if_desktop_dark("vd_activation_failed");
       return false;
     }
 

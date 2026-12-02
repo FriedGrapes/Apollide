@@ -76,6 +76,7 @@
 #include "webrtc_stream.h"
 #include "src/apollide/webrtc_join_math.h"
 #include "src/apollide/webrtc_offer_watch_math.h"
+#include "src/apollide/display_heal.h"
 
 #ifdef _WIN32
   #include "remote_display_topology.h"
@@ -3607,6 +3608,8 @@ namespace webrtc_stream {
           } else if (!display_helper_integration::apply(
                        *request, nullptr, {}, display_helper_integration::ApplyRetryPolicy::StreamStart)) {
             BOOST_LOG(warning) << "Display helper: display setup did not complete; continuing WebRTC stream startup with the existing display.";
+            // Apollide: a failed APPLY can leave Windows with no active path at all (H1 2026-12-02).
+            (void) apollide::display_heal::heal_if_desktop_dark("webrtc_apply_failed");
           }
         }
 #elif defined(__linux__)
