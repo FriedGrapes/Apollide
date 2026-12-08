@@ -9,6 +9,7 @@
 #include <sddl.h>
 #include <tlhelp32.h>
 #include <windows.h>
+#include <thread>
 #include <wtsapi32.h>
 
 namespace platf::dxgi {
@@ -293,6 +294,25 @@ namespace platf::dxgi {
     }
     WTSFreeMemory(buffer);
     return locked;
+  }
+
+  void nudge_display_awake() {
+    std::thread([]() {
+      if (HDESK desk = OpenInputDesktop(0, FALSE, GENERIC_ALL)) {
+        SetThreadDesktop(desk);
+        INPUT in[2] {};
+        in[0].type = INPUT_MOUSE;
+        in[0].mi.dx = 1;
+        in[0].mi.dwFlags = MOUSEEVENTF_MOVE;
+        in[1] = in[0];
+        in[1].mi.dx = -1;
+        SendInput(1, &in[0], sizeof(INPUT));
+        Sleep(30);
+        SendInput(1, &in[1], sizeof(INPUT));
+        CloseDesktop(desk);
+      }
+      SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+    }).join();
   }
 
   std::string generate_guid() {
