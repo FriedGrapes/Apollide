@@ -275,6 +275,26 @@ namespace platf::dxgi {
     return isSecure;
   }
 
+  bool is_console_session_locked() {
+    const DWORD session_id = WTSGetActiveConsoleSessionId();
+    if (session_id == 0xFFFFFFFF) {
+      return false;
+    }
+    LPWSTR buffer = nullptr;
+    DWORD bytes = 0;
+    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session_id, WTSSessionInfoEx, &buffer, &bytes) || !buffer) {
+      return false;
+    }
+    bool locked = false;
+    const auto *info = reinterpret_cast<const WTSINFOEXW *>(buffer);
+    if (bytes >= sizeof(WTSINFOEXW) && info->Level == 1) {
+      // On Windows 10/11 WTS_SESSIONSTATE_LOCK (0) means the session is locked.
+      locked = info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK;
+    }
+    WTSFreeMemory(buffer);
+    return locked;
+  }
+
   std::string generate_guid() {
     GUID guid;
     if (CoCreateGuid(&guid) != S_OK) {
