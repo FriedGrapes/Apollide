@@ -204,6 +204,14 @@ namespace platf::dxgi {
   bool is_secure_desktop_active();
 
   /**
+   * @brief Apollide: whether the active console session is locked.
+   * @details Windows 11 draws the lock screen (LockApp) while the input desktop is still
+   *          "Default", so is_secure_desktop_active() says false and WGC hands out black
+   *          frames. DXGI duplication from the service still sees the lock screen.
+   */
+  bool is_console_session_locked();
+
+  /**
    * @brief Check if the current process token belongs to Local System.
    * @return `true` if running as SYSTEM, else `false`.
    */
