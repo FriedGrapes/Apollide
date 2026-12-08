@@ -60,7 +60,7 @@ namespace platf::dxgi {
 
     std::optional<wgc_dxgi_fallback_state_t> get_wgc_dxgi_fallback_state() {
       wgc_dxgi_fallback_state_t state {
-        .secure_desktop_active = platf::dxgi::is_secure_desktop_active(),
+        .secure_desktop_active = platf::dxgi::is_secure_desktop_active() || platf::dxgi::is_console_session_locked(),
         .recent_desktop_switch = recent_wgc_desktop_switch_grace_active()
       };
 
@@ -186,7 +186,7 @@ namespace platf::dxgi {
       }
 
       last_probe = now;
-      return is_secure_desktop_active();
+      return is_secure_desktop_active() || is_console_session_locked();
     }
 
     capture_e forward_cached_wgc_frame(std::shared_ptr<platf::img_t> cached_frame, std::shared_ptr<platf::img_t> &img_out) {
@@ -845,7 +845,7 @@ namespace platf::dxgi {
     // Check periodically if secure desktop is still active
     if (auto now = std::chrono::steady_clock::now(); now - _last_check_time >= CHECK_INTERVAL) {
       _last_check_time = now;
-      const bool secure_desktop_active = platf::dxgi::is_secure_desktop_active();
+      const bool secure_desktop_active = platf::dxgi::is_secure_desktop_active() || platf::dxgi::is_console_session_locked();
       if (!secure_desktop_active && !recent_wgc_desktop_switch_grace_active()) {
         BOOST_LOG(debug) << "DXGI Capture is no longer necessary, swapping back to WGC!";
         return capture_e::reinit;
@@ -860,7 +860,7 @@ namespace platf::dxgi {
     // Check periodically if secure desktop is still active
     if (auto now = std::chrono::steady_clock::now(); now - _last_check_time >= CHECK_INTERVAL) {
       _last_check_time = now;
-      const bool secure_desktop_active = platf::dxgi::is_secure_desktop_active();
+      const bool secure_desktop_active = platf::dxgi::is_secure_desktop_active() || platf::dxgi::is_console_session_locked();
       if (!secure_desktop_active && !recent_wgc_desktop_switch_grace_active()) {
         BOOST_LOG(debug) << "DXGI Capture is no longer necessary, swapping back to WGC!";
         return capture_e::reinit;
