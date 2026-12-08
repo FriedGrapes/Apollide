@@ -44,6 +44,7 @@ typedef enum _D3DKMT_GPU_PREFERENCE_QUERY_STATE : DWORD {
 #include "src/apollide/capture_recovery_math.h"
 #include "src/apollide/display_heal.h"
 #include "src/apollide/display_heal_math.h"
+#include "src/platform/windows/ipc/misc_utils.h"
 #include "src/config.h"
 #include "src/display_device.h"
 #include "src/logging.h"
@@ -483,6 +484,14 @@ namespace platf::dxgi {
       SetThreadExecutionState(ES_CONTINUOUS);
     });
 
+    // Apollide (2026-12-08): a sleeping display behind the lock screen never presents, so no first
+    // frame ever arrives. Track frames and nudge the mouse (net zero) to relight it when needed.
+    bool apollide_got_frame = false;
+    auto apollide_last_frame_at = std::chrono::steady_clock::now();
+    std::optional<std::chrono::steady_clock::time_point> apollide_last_nudge_at;
+    auto apollide_session_locked = platf::dxgi::is_console_session_locked();
+    auto apollide_lock_checked_at = std::chrono::steady_clock::now();
+
     sleep_overshoot_logger.reset();
 
     while (true) {
@@ -639,11 +648,35 @@ namespace platf::dxgi {
         case platf::capture_e::interrupted:
           return status;
         case platf::capture_e::timeout:
+          {
+            const auto now = std::chrono::steady_clock::now();
+            if (now - apollide_lock_checked_at >= 1s) {
+              apollide_lock_checked_at = now;
+              apollide_session_locked = platf::dxgi::is_console_session_locked();
+            }
+            const auto without_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - apollide_last_frame_at).count();
+            const auto since_nudge_ms = apollide_last_nudge_at ?
+                                          std::chrono::duration_cast<std::chrono::milliseconds>(now - *apollide_last_nudge_at).count() :
+                                          std::int64_t {-1};
+            if (apollide::capture_recovery::should_nudge_dark_display(apollide_got_frame, apollide_session_locked, without_ms, since_nudge_ms)) {
+              apollide_last_nudge_at = now;
+              BOOST_LOG(info) << "Apollide capture: no frame for " << without_ms << " ms"
+                              << (apollide_session_locked ? " on the lock screen" : "")
+                              << "; nudging the mouse to wake a sleeping display.";
+              platf::dxgi::nudge_display_awake();
+            }
+          }
           if (!push_captured_image_cb(std::move(img_out), false)) {
             return capture_e::ok;
           }
           break;
         case platf::capture_e::ok:
+          if (!apollide_got_frame) {
+            BOOST_LOG(info) << "Apollide capture: first frame arrived"
+                            << (apollide_session_locked ? " (lock screen)" : "") << '.';
+          }
+          apollide_got_frame = true;
+          apollide_last_frame_at = std::chrono::steady_clock::now();
           if (!push_captured_image_cb(std::move(img_out), true)) {
             return capture_e::ok;
           }
