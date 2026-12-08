@@ -212,6 +212,12 @@ namespace platf::dxgi {
   bool is_console_session_locked();
 
   /**
+   * @brief Apollide: relight a sleeping display with a net-zero mouse move on the input desktop.
+   * @details Runs on a short-lived thread so the caller's thread desktop is not changed.
+   */
+  void nudge_display_awake();
+
+  /**
    * @brief Check if the current process token belongs to Local System.
    * @return `true` if running as SYSTEM, else `false`.
    */
